@@ -17,6 +17,7 @@ for (const managed of [true, false]) {
   const nodes = new Map();
   const ctx = vm.createContext({
     LANG: 'en',
+    _lastRepoStatus: null,
     document: {body: {dataset: {managedDeployment: String(managed)}}},
     $: (id) => {
       if (!nodes.has(id)) nodes.set(id, {classList: {remove() {}}});

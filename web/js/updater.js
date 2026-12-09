@@ -242,7 +242,6 @@ async function logoutAdmin(){
   }
 }
 
-if (ADMIN_LOGIN_REQUIRED) setCookieOpt('cli');
 initializeAdmin();
 window.addEventListener('pagehide', () => {
   if (ADMIN_LOGIN_REQUIRED) {

@@ -1484,7 +1484,7 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 for preparation_attempt in range(2):
                     if cancelled():
                         raise MuseCancelledError("另一路并行生成已先出片，本路已取消")
-                    remaining = int(deadline - time.monotonic())
+                    remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise MusePageNotReadyError("任务准备等待时限已到，停止重试")
                     attempt_kwargs = dict(engine_kwargs)

@@ -63,6 +63,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          result=0
           docker run --rm --network none --shm-size 2g \
             --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/app/tests,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/scripts,target=/app/scripts,readonly" \
@@ -70,8 +71,9 @@ jobs:
             --mount "type=bind,source=$GITHUB_WORKSPACE/docker-compose.yml,target=/app/docker-compose.yml,readonly" \
             --mount "type=bind,source=$(command -v node),target=/usr/local/bin/node,readonly" \
             -e EXPECTED_GIT_SHA="$GITHUB_SHA" \
-            "ghcr.io/btcfoxman/muse2api:$GITHUB_SHA" python scripts/verify_image.py
-          node --test tests/*.mjs
+            "ghcr.io/btcfoxman/muse2api:$GITHUB_SHA" python scripts/verify_image.py || result=1
+          node --test tests/*.mjs || result=1
+          exit "$result"
       - name: Publish the verified image
         id: publish
         shell: bash

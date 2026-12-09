@@ -263,7 +263,8 @@ class AdminLoginMiddleware:
                     return
                 scope["muse_admin_session"] = session
             elif (path.startswith("/v1/") and not path.startswith("/v1/media/")
-                  and "authorization" not in request.headers):
+                  and "authorization" not in request.headers
+                  and "x-api-key" not in request.headers):
                 session = self.login.session(request)
                 if session:
                     if request.method not in _SAFE_METHODS and not self.login.csrf_ok(request, session):

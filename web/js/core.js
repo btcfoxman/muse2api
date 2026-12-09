@@ -158,6 +158,8 @@ function setCookieOpt(opt){
   });
   if (opt === 'cli' && $('inBase')) $('cmdText').textContent = buildCmd($('inBase').value);
 }
+if (ADMIN_LOGIN_REQUIRED) setCookieOpt('cli');
+
 document.querySelectorAll('nav.tabs button').forEach(b => {
   b.onclick = () => {
     closeMediaPreview();
@@ -174,10 +176,20 @@ document.querySelectorAll('nav.tabs button').forEach(b => {
 (() => {
   const hdr = document.querySelector('body > header');
   if (!hdr) return;
-  const sync = () => document.documentElement.style.setProperty('--header-h', Math.ceil(hdr.getBoundingClientRect().height) + 'px');
+  let pending = false;
+  const sync = () => {
+    pending = false;
+    const height = Math.ceil(hdr.getBoundingClientRect().height) + 'px';
+    if (document.documentElement.style.getPropertyValue('--header-h') !== height) {
+      document.documentElement.style.setProperty('--header-h', height);
+    }
+  };
+  const schedule = () => {
+    if (!pending) { pending = true; requestAnimationFrame(sync); }
+  };
   sync();
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(sync).observe(hdr);
-  window.addEventListener('resize', sync);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(schedule).observe(hdr);
+  window.addEventListener('resize', schedule);
 })();
 
 /* ================= 接入信息 / API Key ================= */

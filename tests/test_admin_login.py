@@ -228,6 +228,10 @@ class AdminLoginTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/models", cookie=cookie)[0], 200)
         self.assertEqual(self.request("GET", "/v1/models", cookie=cookie, bearer="wrong-key")[0], 401)
         self.assertEqual(self.request("GET", "/v1/models", cookie=cookie,
+                                      headers=[("x-api-key", "wrong-key")])[0], 401)
+        self.assertEqual(self.request("GET", "/v1/models",
+                                      headers=[("x-api-key", API_KEY)])[0], 200)
+        self.assertEqual(self.request("GET", "/v1/models", cookie=cookie,
                                       headers=[("Authorization", "")])[0], 401)
         response = self.app.JSONResponse({"id": "fixture"}, status_code=202)
         with patch.object(self.app, "_queue_image", return_value=response) as queue:
