@@ -377,7 +377,10 @@ def pull_cached_image(reference,image,manifest,config,revision):
             stage='docker_pull_cached_layers')
     info=json.loads(command(['docker','image','inspect',reference],stage='docker_inspect_pulled_digest'))[0]
     actual_id=verify_loaded_image(info,config,revision)
-    if actual_id!=manifest['config']['digest']:raise RuntimeError('pulled_config_digest_mismatch')
+    # Classic Docker identifies an image by its config; the containerd image store
+    # can report the manifest digest instead. Both must be bound to this verified pull.
+    if actual_id not in{manifest['config']['digest'],reference.rsplit('@',1)[1]}:
+        raise RuntimeError('pulled_image_digest_mismatch')
     if reference not in(info.get('RepoDigests')or[]):raise RuntimeError('pulled_manifest_digest_missing')
     command(['docker','tag',actual_id,image],stage='docker_tag_verified_revision')
     return info
@@ -457,7 +460,8 @@ def main():
         try:
             info=pull_cached_image(reference,args.image,manifest,config,revision)
         except Exception as error:
-            print(json.dumps({'stage':'cached_image_pull_failed','error_type':type(error).__name__}),flush=True)
+            reason=str(error)if type(error)is RuntimeError and re.fullmatch(r'[a-z_]+(?::[a-z_0-9=]+)*',str(error))else type(error).__name__
+            print(json.dumps({'stage':'cached_image_pull_failed','reason':reason}),flush=True)
         else:
             receipt={'image':args.image,'manifest_digest':args.digest,'platform_manifest_digest':image_digest,
                      'loaded_config_digest':config_digest,'loaded_image_id':info['Id'],

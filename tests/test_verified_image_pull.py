@@ -179,10 +179,12 @@ class VerifiedPullTest(unittest.TestCase):
               'Config':copy.deepcopy(self.config['config']),
               'RootFS':{'Type':'layers','Layers':self.config['rootfs']['diff_ids']},
               'RepoDigests':[reference]}
-        with patch.object(pull,'command',side_effect=[b'',json.dumps([info]).encode(),b'']) as command:
-            self.assertEqual(pull.pull_cached_image(reference,TAG,self.manifest,self.config,REVISION),info)
-            self.assertEqual(command.call_args_list[0].kwargs['timeout'],90)
-            self.assertEqual(command.call_args_list[-1].args[0],['docker','tag',info['Id'],TAG])
+        for image_id in (self.manifest['config']['digest'],reference.rsplit('@',1)[1]):
+            valid={**info,'Id':image_id}
+            with self.subTest(image_id=image_id), patch.object(pull,'command',side_effect=[b'',json.dumps([valid]).encode(),b'']) as command:
+                self.assertEqual(pull.pull_cached_image(reference,TAG,self.manifest,self.config,REVISION),valid)
+                self.assertEqual(command.call_args_list[0].kwargs['timeout'],90)
+                self.assertEqual(command.call_args_list[-1].args[0],['docker','tag',image_id,TAG])
         for field,value in (('Id','sha256:'+'c'*64),('RepoDigests',[]),
                             ('RootFS',{'Type':'layers','Layers':['sha256:'+'c'*64]})):
             invalid={**info,field:value}
