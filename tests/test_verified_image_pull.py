@@ -96,14 +96,29 @@ class VerifiedPullTest(unittest.TestCase):
         self.assertEqual(proof['range_retries'], 1)
         self.assertNotIn('private-marker', output.getvalue())
 
-    def test_unavailable_routes_are_attempted_once_each(self):
+    def test_unavailable_routes_have_a_finite_retry_budget(self):
         with patch.object(pull, 'response', side_effect=TimeoutError) as request, \
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, 'all_bounded_layer_routes_failed'):
                 pull.download_layer('https://fixture', self.manifest['layers'][0],
                                     self.folder / 'layer', [None, 'https://proxy'],
                                     {}, time.monotonic() + 10)
-        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_count, 4)
+
+    def test_transient_failure_on_both_routes_recovers_in_second_round(self):
+        calls = []
+        def response(url, proxy, headers, timeout):
+            calls.append(proxy)
+            if len(calls) <= 2:
+                raise TimeoutError()
+            return self.response(url, proxy, headers, timeout)
+        with patch.object(pull, 'response', side_effect=response), \
+             contextlib.redirect_stdout(io.StringIO()):
+            proof = pull.download_layer('https://fixture', self.manifest['layers'][0],
+                                        self.folder / 'layer', [None, 'https://proxy'],
+                                        {}, time.monotonic() + 10)
+        self.assertEqual(calls, [None, 'https://proxy', None])
+        self.assertEqual(proof['range_retries'], 2)
 
     def test_wrong_ranges_encoding_and_lengths_are_rejected(self):
         cases = [(200, {}, 'layer_range_not_honored'),

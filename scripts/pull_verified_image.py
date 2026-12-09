@@ -114,9 +114,10 @@ def sample(url,proxy,headers,layer_size):
         'ttfb_seconds':round(headers_at-start,3)if headers_at is not None else None,
         'body_seconds':round(body_seconds,3),'bytes_per_second':round(got/max(seconds,.001),2)}
 
-RANGE_BYTES=8*1048576
+RANGE_BYTES=2*1048576
 RANGE_WORKERS=4
 RANGE_SECONDS=35
+ROUTE_ATTEMPTS=2
 TRANSFER_SECONDS=600
 
 
@@ -142,7 +143,7 @@ def read_range(url,proxy,headers,start,end,total,deadline):
         while len(value)<=expected:
             now=time.monotonic()
             if now>=deadline:raise RuntimeError('layer_range_deadline')
-            if now-started>=12 and len(value)/(now-started)<262144:
+            if now-started>=12 and len(value)/(now-started)<131072:
                 raise RuntimeError('layer_range_too_slow')
             chunk=stream.read(min(65536,expected+1-len(value)))
             if not chunk:break
@@ -152,7 +153,7 @@ def read_range(url,proxy,headers,start,end,total,deadline):
 
 
 def download_layer(url,descriptor,path,routes,headers,deadline):
-    """Write completed ranges in place; retry each range once per available route."""
+    """Write completed ranges in place with at most two attempts per route."""
     size=descriptor['size'];lock=threading.Lock();stop=threading.Event()
     preferred=list(routes);route_bytes={};failures=[]
     with path.open('w+b')as target:
@@ -160,7 +161,7 @@ def download_layer(url,descriptor,path,routes,headers,deadline):
         def transfer(start):
             end=min(start+RANGE_BYTES,size)-1
             with lock:choices=list(preferred)
-            for route in choices:
+            for route in choices*ROUTE_ATTEMPTS:
                 if stop.is_set()or time.monotonic()>=deadline:
                     raise RuntimeError('image_download_budget_exhausted')
                 label='proxy'if route else'direct'
