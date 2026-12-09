@@ -20,13 +20,20 @@ method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.
 expression = next(n.args[0].value for n in ast.walk(method)
                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "js")
 
-for name, connecting, hydrated, disabled, expected in (
-        ("empty_connected", False, True, False, "ready"),
-        ("connecting", True, True, False, "connecting"),
-        ("hydrating", False, False, False, "hydrating"),
-        ("disabled_input", False, True, True, "input-disabled")):
-    script = """const c=%s;const ta={disabled:c.disabled};const document={readyState:'complete',body:{innerText:c.connecting?'Connecting...':''},querySelector:s=>s==='textarea'?ta:s==='[data-hatch-shell-hydration-state]'?{getAttribute:()=>c.hydrated?'hydrated':'server'}:null};console.log(%s);""" % (
-        json.dumps(dict(connecting=connecting, hydrated=hydrated, disabled=disabled)), expression)
+for name, ready_state, connecting, hydrated, disabled, expected in (
+        ("empty_connected", "complete", False, True, False, "ready"),
+        ("connecting", "complete", True, True, False, "connecting"),
+        ("hydrating", "complete", False, False, False, "hydrating"),
+        ("disabled_input", "complete", False, True, True, "input-disabled"),
+        ("pending_resource", "interactive", False, True, False, "ready"),
+        ("pending_hydration", "interactive", False, False, False, "hydrating"),
+        ("pending_connection", "interactive", True, True, False, "connecting"),
+        ("pending_input", "interactive", False, True, True, "input-disabled"),
+        ("pending_document", "loading", False, True, False, "loading"),
+        ("missing_hydration_marker", "interactive", False, None, False, "loading"),
+        ("legacy_complete", "complete", False, None, False, "ready")):
+    script = """const c=%s;const ta={disabled:c.disabled};const document={readyState:c.ready_state,body:{innerText:c.connecting?'Connecting...':''},querySelector:s=>s==='textarea'?ta:s==='[data-hatch-shell-hydration-state]'&&c.hydrated!==null?{getAttribute:()=>c.hydrated?'hydrated':'server'}:null};console.log(%s);""" % (
+        json.dumps(dict(ready_state=ready_state, connecting=connecting, hydrated=hydrated, disabled=disabled)), expression)
     result = subprocess.check_output(["node", "-e", script], text=True).strip()
     assert result == expected, (name, result, expected)
 

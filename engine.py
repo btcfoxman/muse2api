@@ -793,23 +793,31 @@ class MuseEngine:
     def _wait_ws_ready(self, page: CDP, timeout: float = 15.0) -> bool:
         """等待 muse.ai 页面完成 React hydration 且不再处于 Connecting... 状态。"""
         deadline = time.time() + timeout
+        local = self._ensure_local()
+        local.page_ready_state = "unavailable"
         while time.time() < deadline:
             try:
                 st = page.js("""(function(){
-                    if (document.readyState !== 'complete') return 'loading';
+                    if (document.readyState === 'loading') return 'loading';
                     if (!document.querySelector('textarea')) return 'no-ta';
                     var h = document.querySelector('[data-hatch-shell-hydration-state]');
                     if (h && h.getAttribute('data-hatch-shell-hydration-state') !== 'hydrated') return 'hydrating';
+                    // A hydrated composer can work while unrelated resources still load.
+                    // Without an explicit hydration marker, retain the complete-page gate.
+                    if (!h && document.readyState !== 'complete') return 'loading';
                     var b = document.body ? (document.body.innerText || '') : '';
                     if (b.indexOf('Connecting...') !== -1) return 'connecting';
                     // Empty composers may not render Send until text has been entered.
                     if (document.querySelector('textarea').disabled) return 'input-disabled';
                     return 'ready';
                 })()""")
+                local.page_ready_state = st if st in (
+                    "loading", "no-ta", "hydrating", "connecting", "input-disabled", "ready"
+                ) else "unavailable"
                 if st == "ready":
                     return True
             except Exception:
-                pass
+                local.page_ready_state = "unavailable"
             time.sleep(0.1)
         return False
 
@@ -935,7 +943,14 @@ class MuseEngine:
         if re.search(r"log in|sign in|create an account|登录|use another account", body):
             raise MuseAuthError("会话已被 muse.ai 登出（可能被其它登录挤掉或触发风控），"
                                 "请用浏览器扩展重新导入 cookie")
-        raise MusePageNotReadyError("muse.ai 页面加载超时（未出现聊天输入框），请检查服务器网络后重试；未确认会话失效")
+        reason = {
+            "loading": "页面资源仍在加载",
+            "no-ta": "未出现聊天输入框",
+            "hydrating": "页面交互尚未初始化",
+            "connecting": "页面网关仍在连接",
+            "input-disabled": "聊天输入框不可用",
+        }.get(getattr(local, "page_ready_state", ""), "页面状态未就绪")
+        raise MusePageNotReadyError(f"muse.ai 页面加载超时（{reason}），请检查账号代理/网络后重试；未确认会话失效")
 
     def close_current_page(self):
         """显式释放当前线程所持有的页面和隔离上下文。"""
