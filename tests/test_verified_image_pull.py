@@ -1,5 +1,6 @@
 """Transport integrity, bounded fallback, and Docker archive compatibility."""
 import contextlib
+import copy
 import gzip
 import hashlib
 import importlib.util
@@ -160,6 +161,35 @@ class VerifiedPullTest(unittest.TestCase):
             pull.validate_archive(archive, self.manifest, self.config_raw, self.config, TAG)
         with self.assertRaisesRegex(RuntimeError, 'image_config_revision_mismatch'):
             pull.validate_config(self.config_raw, self.manifest['config'], 'b' * 40)
+
+    def test_cache_only_counts_matching_ordered_base_layers(self):
+        config=copy.deepcopy(self.config)
+        config['rootfs']['diff_ids']=['sha256:'+c*64 for c in ('1','2','3')]
+        for layers,expected in ((config['rootfs']['diff_ids'],3),
+                                ([config['rootfs']['diff_ids'][0],'sha256:'+'f'*64,
+                                  config['rootfs']['diff_ids'][2]],1),
+                                (list(reversed(config['rootfs']['diff_ids'])),0)):
+            info={'Os':'linux','Architecture':'amd64','RootFS':{'Layers':layers}}
+            with patch.object(pull,'command',side_effect=[b'sha256:'+b'a'*64,json.dumps([info]).encode()]):
+                self.assertEqual(pull.cached_layer_prefix(config),expected)
+
+    def test_cached_pull_verifies_digest_config_and_layers_before_tagging(self):
+        reference='ghcr.io/fixture/image@sha256:'+'b'*64
+        info={'Id':self.manifest['config']['digest'],'Os':'linux','Architecture':'amd64','Size':10240,
+              'Config':copy.deepcopy(self.config['config']),
+              'RootFS':{'Type':'layers','Layers':self.config['rootfs']['diff_ids']},
+              'RepoDigests':[reference]}
+        with patch.object(pull,'command',side_effect=[b'',json.dumps([info]).encode(),b'']) as command:
+            self.assertEqual(pull.pull_cached_image(reference,TAG,self.manifest,self.config,REVISION),info)
+            self.assertEqual(command.call_args_list[0].kwargs['timeout'],90)
+            self.assertEqual(command.call_args_list[-1].args[0],['docker','tag',info['Id'],TAG])
+        for field,value in (('Id','sha256:'+'c'*64),('RepoDigests',[]),
+                            ('RootFS',{'Type':'layers','Layers':['sha256:'+'c'*64]})):
+            invalid={**info,field:value}
+            with self.subTest(field=field), patch.object(pull,'command',side_effect=[b'',json.dumps([invalid]).encode()]) as command:
+                with self.assertRaises(RuntimeError):
+                    pull.pull_cached_image(reference,TAG,self.manifest,self.config,REVISION)
+                self.assertEqual(command.call_count,2,'A mismatched image must never receive the deployment tag')
 
     @unittest.skipUnless(os.environ.get('VERIFY_DOCKER_ARCHIVE') == '1', 'hosted runner only')
     def test_docker_load_retains_config_and_rootfs(self):

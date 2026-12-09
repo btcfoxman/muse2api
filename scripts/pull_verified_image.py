@@ -356,6 +356,32 @@ def verify_loaded_image(info,config,revision):
     if type(info.get('Size'))is not int or info['Size']<=0:raise RuntimeError('loaded_image_size_invalid')
     return actual_id
 
+def cached_layer_prefix(config):
+    """Only reuse the running service's matching, ordered content-addressed layers."""
+    try:
+        image_id=command(['docker','inspect','--format','{{.Image}}','muse2api'],
+                         stage='docker_current_image').decode().strip()
+        if not re.fullmatch(r'sha256:[a-f0-9]{64}',image_id):return 0
+        info=json.loads(command(['docker','image','inspect',image_id],stage='docker_cached_layers'))[0]
+        if info.get('Os')!=config['os']or info.get('Architecture')!=config['architecture']:return 0
+        actual=(info.get('RootFS')or{}).get('Layers',[]);count=0
+        for expected,available in zip(config['rootfs']['diff_ids'],actual):
+            if expected!=available:break
+            count+=1
+        return count
+    except (RuntimeError,ValueError,KeyError,IndexError,TypeError):return 0
+
+def pull_cached_image(reference,image,manifest,config,revision):
+    """Docker verifies registry blobs and reuses its local content-addressed cache."""
+    command(['docker','pull','--platform','linux/amd64',reference],timeout=90,
+            stage='docker_pull_cached_layers')
+    info=json.loads(command(['docker','image','inspect',reference],stage='docker_inspect_pulled_digest'))[0]
+    actual_id=verify_loaded_image(info,config,revision)
+    if actual_id!=manifest['config']['digest']:raise RuntimeError('pulled_config_digest_mismatch')
+    if reference not in(info.get('RepoDigests')or[]):raise RuntimeError('pulled_manifest_digest_missing')
+    command(['docker','tag',actual_id,image],stage='docker_tag_verified_revision')
+    return info
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--image',required=True);parser.add_argument('--digest',required=True)
     parser.add_argument('--image-size',required=True,type=int)
@@ -403,7 +429,13 @@ def main():
             config_raw=candidate;break
         except Exception:continue
     if config_raw is None:raise RuntimeError('registry_verified_config_unavailable')
-    layers=[row for row in manifest['layers']if row['size']>=1048576]
+    if not 0<len(manifest['layers'])<=256 or len(manifest['layers'])!=len(config['rootfs']['diff_ids']):
+        raise RuntimeError('image_layer_count_mismatch')
+    cached=cached_layer_prefix(config)
+    pending=manifest['layers'][cached:]
+    remaining=sum(row['size']for row in pending)
+    use_cache=cached>0 and remaining<=16*1048576
+    layers=(pending or [manifest['config']])if use_cache else manifest['layers']
     if not layers:raise RuntimeError('image_transfer_sample_unavailable')
     layer=max(layers,key=lambda row:row['size'])
     samples=[sample('https://ghcr.io/v2/'+repository+'/blobs/'+layer['digest'],route,authorization,layer['size'])for route in routes]
@@ -413,6 +445,29 @@ def main():
         raise RuntimeError('image_transfer_routes_unavailable')
     compressed=sum(row['size']for row in manifest['layers'])
     check_disk_budget(root,compressed,args.image_size)
+    daemon_sample=next(item for route,item in ordered if route==proxy or (not proxy and route is None))
+    best=ordered[0][1]
+    # The daemon uses its existing configured route. Compare total transfer time:
+    # a cached pull can fetch kilobytes where the archive fallback needs hundreds of MB.
+    if (use_cache and daemon_sample['complete'] and
+            remaining/max(daemon_sample['bytes_per_second'],1)<compressed/max(best['bytes_per_second'],1)):
+        reference='ghcr.io/'+repository+'@'+image_digest
+        print(json.dumps({'stage':'cached_image_pull','cached_layer_prefix':cached,
+                          'remaining_compressed_bytes':remaining,'route':'proxy'if proxy else'direct'}),flush=True)
+        try:
+            info=pull_cached_image(reference,args.image,manifest,config,revision)
+        except Exception as error:
+            print(json.dumps({'stage':'cached_image_pull_failed','error_type':type(error).__name__}),flush=True)
+        else:
+            receipt={'image':args.image,'manifest_digest':args.digest,'platform_manifest_digest':image_digest,
+                     'loaded_config_digest':config_digest,'loaded_image_id':info['Id'],
+                     'selected_route':'proxy'if proxy else'direct','route_samples':samples,
+                     'transfer_method':'docker_verified_digest_with_layer_cache','cached_layer_prefix':cached,
+                     'remaining_compressed_bytes':remaining,'verified_layer_count':len(manifest['layers']),
+                     'docker_daemon_proxy_changed':False,'builds_or_dependency_installs':0}
+            (root/'last-image-pull.safe.json').write_text(json.dumps(receipt,indent=2)+'\n')
+            print(json.dumps(receipt),flush=True)
+            return
     with tempfile.TemporaryDirectory(prefix='verified-pull-',dir=root/'.pull-tools')as temporary:
         folder=Path(temporary);archive=folder/'image.tar'
         temporary_tag='ghcr.io/'+repository+':i-was-a-digest'
