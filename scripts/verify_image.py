@@ -32,6 +32,7 @@ def regressions() -> None:
     tests = sorted((ROOT / 'tests').glob('test_*.py'))
     if not tests:
         raise RuntimeError('No image regression tests were mounted')
+    failures = []
     for test in tests:
         with tempfile.TemporaryDirectory(prefix='muse-ci-') as home:
             command = [sys.executable, str(test)]
@@ -40,8 +41,13 @@ def regressions() -> None:
             if test.name == 'test_account_proxy.py':
                 command.append('--browser')
             print(f'Running {test.name}', flush=True)
-            subprocess.run(command, cwd=ROOT, env=isolated_env(home),
-                           check=True, timeout=240)
+            try:
+                subprocess.run(command, cwd=ROOT, env=isolated_env(home),
+                               check=True, timeout=240)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                failures.append(test.name)
+    if failures:
+        raise RuntimeError('Regression failures: ' + ', '.join(failures))
 
 
 def smoke() -> None:

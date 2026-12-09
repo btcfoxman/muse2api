@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-wqy-zenhei \
     fonts-freefont-ttf \
     procps \
+    tini \
     curl \
     openssl \
     git \
@@ -30,10 +31,12 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # 复制代码与必要目录
-COPY admin.html login.html admin_auth.py app.py cdp.py config.py engine.py store.py proxy.py result_storage.py result_delivery.py version.json ./
+COPY admin.html login.html admin_auth.py app.py cdp.py config.py engine.py store.py proxy.py result_storage.py result_delivery.py generation_timing.py thumbnails.py version.json ./
 COPY deploy/ ./deploy/
 COPY extension/ ./extension/
 COPY tools/ ./tools/
+COPY web/ ./web/
+RUN python tools/build_admin.py --check
 
 # 创建持久化数据目录
 RUN mkdir -p /app/data/media /app/data/downloads /app/data/chrome-profiles
@@ -42,7 +45,7 @@ RUN mkdir -p /app/data/media /app/data/downloads /app/data/chrome-profiles
 ARG APP_GIT_SHA=unknown
 LABEL org.opencontainers.image.source="https://github.com/btcfoxman/muse2api" \
       org.opencontainers.image.revision="${APP_GIT_SHA}"
-ENV APP_GIT_SHA=${APP_GIT_SHA}
+ENV APP_GIT_SHA=${APP_GIT_SHA} MUSE2API_BUILD_SHA=${APP_GIT_SHA}
 
 VOLUME ["/app/data"]
 
@@ -51,4 +54,5 @@ EXPOSE 18610
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18610/healthz', timeout=3)"
 
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "18610"]

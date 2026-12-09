@@ -66,6 +66,8 @@ jobs:
           docker run --rm --network none --shm-size 2g \
             --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/app/tests,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/scripts,target=/app/scripts,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/Dockerfile,target=/app/Dockerfile,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/docker-compose.yml,target=/app/docker-compose.yml,readonly" \
             --mount "type=bind,source=$(command -v node),target=/usr/local/bin/node,readonly" \
             -e EXPECTED_GIT_SHA="$GITHUB_SHA" \
             "ghcr.io/btcfoxman/muse2api:$GITHUB_SHA" python scripts/verify_image.py
@@ -76,7 +78,9 @@ jobs:
         run: |
           set -euo pipefail
           docker push "ghcr.io/btcfoxman/muse2api:$GITHUB_SHA"
-          docker push ghcr.io/btcfoxman/muse2api:pre
+          if [ "$GITHUB_REF" = refs/heads/pre ]; then
+            docker push ghcr.io/btcfoxman/muse2api:pre
+          fi
           digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "ghcr.io/btcfoxman/muse2api:$GITHUB_SHA")"
           digest="${digest##*@}"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -86,6 +90,7 @@ jobs:
           echo "image_size=$image_size" >> "$GITHUB_OUTPUT"
 
   deploy:
+    if: github.ref == 'refs/heads/pre'
     needs: build
     runs-on: [self-hosted, linux, x64, muse2api-pre]
     timeout-minutes: 40
