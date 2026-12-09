@@ -1,10 +1,10 @@
 """Select direct/proxy by real layer transfer; import an immutable verified image.
 
-Uses a checksum-pinned prebuilt crane, never builds or installs dependencies.
-Docker daemon proxy settings are left untouched; crane obeys its process env.
+Downloads unchanged registry layers using bounded range requests. Never builds
+or installs dependencies; Docker daemon proxy settings are left untouched.
 """
 import argparse
-import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import hashlib
 import io
@@ -17,13 +17,12 @@ import signal
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-TOOL_URL='https://github.com/google/go-containerregistry/releases/download/v0.20.3/go-containerregistry_Linux_x86_64.tar.gz'
-TOOL_SHA='36c67a932f489b3f2724b64af90b599a8ef2aa7b004872597373c0ad694dc059'
 ACCEPT=', '.join(('application/vnd.oci.image.index.v1+json','application/vnd.oci.image.manifest.v1+json',
     'application/vnd.docker.distribution.manifest.list.v2+json','application/vnd.docker.distribution.manifest.v2+json'))
 
@@ -42,12 +41,6 @@ def command(args,env=None,timeout=30,stage='docker_operation'):
     except OSError:raise RuntimeError('verified_image_unavailable:'+stage)from None
     if result.returncode:raise RuntimeError('verified_image_failed:'+stage+':exit='+str(result.returncode))
     return result.stdout
-
-def route_environment(proxy):
-    env={key:value for key,value in os.environ.items()if key.upper()not in{'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY'}}
-    if proxy:env.update(HTTP_PROXY=proxy,HTTPS_PROXY=proxy)
-    else:env.update(HTTP_PROXY='',HTTPS_PROXY='',ALL_PROXY='',NO_PROXY='*')
-    return env
 
 def transport(proxy):
     return urllib.request.build_opener(urllib.request.ProxyHandler({'http':proxy,'https':proxy}if proxy else{}),NoRedirect())
@@ -94,22 +87,22 @@ def basic_auth():
         if isinstance(value,str)and re.fullmatch(r'[A-Za-z0-9+/]+={0,2}',value):return value
     raise RuntimeError('isolated_registry_login_required')
 
-def sample(url,proxy,headers):
-    size=1048576;start=time.monotonic();got=0;failure=None;headers_at=None
+def sample(url,proxy,headers,layer_size):
+    size=min(8*1048576,layer_size);offset=min(16*1048576,layer_size-size)
+    start=time.monotonic();got=0;failure=None;headers_at=None
     class SampleDeadline(TimeoutError):pass
     def expired(*_):raise SampleDeadline()
     previous=signal.signal(signal.SIGALRM,expired)
     signal.setitimer(signal.ITIMER_REAL,12)
     try:
-        with response(url,proxy,{**headers,'Range':'bytes=0-1048575','Accept-Encoding':'identity'},timeout=8)as stream:
+        with response(url,proxy,{**headers,'Range':f'bytes={offset}-{offset+size-1}','Accept-Encoding':'identity'},timeout=8)as stream:
             headers_at=time.monotonic()
-            if stream.status not in{200,206}:failure='http_status_'+str(stream.status)
-            else:
-                while got<size:
-                    chunk=stream.read(min(65536,size-got))
-                    if not chunk:break
-                    got+=len(chunk)
-                if got!=size:failure='short_read'
+            validate_range_response(stream,offset,offset+size-1,layer_size)
+            while got<size:
+                chunk=stream.read(min(65536,size-got))
+                if not chunk:break
+                got+=len(chunk)
+            if got!=size:failure='short_read'
     except SampleDeadline:failure='deadline'
     except ArtifactHTTPError as error:failure='http_status_'+str(error.status)
     except Exception as error:failure='exception_'+type(error).__name__
@@ -119,61 +112,119 @@ def sample(url,proxy,headers):
     return{'route':'proxy'if proxy else'direct','complete':failure is None and got==size,
         'failure_kind':failure,'bytes':got,'seconds':round(seconds,3),
         'ttfb_seconds':round(headers_at-start,3)if headers_at is not None else None,
-        'body_seconds':round(body_seconds,3),'bytes_per_second':round(got/max(body_seconds,.001),2)}
+        'body_seconds':round(body_seconds,3),'bytes_per_second':round(got/max(seconds,.001),2)}
 
-def acquire_tool(folder,routes,cache):
-    cache.mkdir(parents=True,exist_ok=True,mode=0o700)
-    archive=cache/('crane-v0.20.3-'+TOOL_SHA[:16]+'.tar.gz')
-    if not archive.exists()or hashlib.sha256(archive.read_bytes()).hexdigest()!=TOOL_SHA:
-        for proxy in routes:
-            temporary=folder/'crane.download'
+RANGE_BYTES=8*1048576
+RANGE_WORKERS=4
+RANGE_SECONDS=35
+TRANSFER_SECONDS=600
+
+
+def validate_range_response(stream,start,end,total):
+    if stream.headers.get('Content-Encoding','identity')not in{'','identity'}:
+        raise RuntimeError('layer_unexpected_content_encoding')
+    if stream.status==206:
+        if stream.headers.get('Content-Range')!=f'bytes {start}-{end}/{total}':
+            raise RuntimeError('layer_content_range_mismatch')
+    elif stream.status!=200 or start!=0 or end!=total-1:
+        raise RuntimeError('layer_range_not_honored')
+    length=stream.headers.get('Content-Length')
+    if length is not None and length!=str(end-start+1):
+        raise RuntimeError('layer_content_length_mismatch')
+
+
+def read_range(url,proxy,headers,start,end,total,deadline):
+    started=time.monotonic();deadline=min(deadline,started+RANGE_SECONDS)
+    value=bytearray();expected=end-start+1
+    with response(url,proxy,{**headers,'Range':f'bytes={start}-{end}',
+                            'Accept-Encoding':'identity'},timeout=8)as stream:
+        validate_range_response(stream,start,end,total)
+        while len(value)<=expected:
+            now=time.monotonic()
+            if now>=deadline:raise RuntimeError('layer_range_deadline')
+            if now-started>=12 and len(value)/(now-started)<262144:
+                raise RuntimeError('layer_range_too_slow')
+            chunk=stream.read(min(65536,expected+1-len(value)))
+            if not chunk:break
+            value.extend(chunk)
+    if len(value)!=expected:raise RuntimeError('layer_range_length_mismatch')
+    return value
+
+
+def download_layer(url,descriptor,path,routes,headers,deadline):
+    """Write completed ranges in place; retry each range once per available route."""
+    size=descriptor['size'];lock=threading.Lock();stop=threading.Event()
+    preferred=list(routes);route_bytes={};failures=[]
+    with path.open('w+b')as target:
+        target.truncate(size)
+        def transfer(start):
+            end=min(start+RANGE_BYTES,size)-1
+            with lock:choices=list(preferred)
+            for route in choices:
+                if stop.is_set()or time.monotonic()>=deadline:
+                    raise RuntimeError('image_download_budget_exhausted')
+                label='proxy'if route else'direct'
+                try:value=read_range(url,route,headers,start,end,size,deadline)
+                except Exception as error:
+                    # Exception text may contain a signed URL or credentials.
+                    reason=str(error)if type(error)is RuntimeError and re.fullmatch(r'layer_[a-z_]+',str(error))else type(error).__name__
+                    with lock:
+                        failures.append({'route':label,'reason':reason})
+                        if preferred[0]==route:preferred.append(preferred.pop(0))
+                    print(json.dumps({'stage':'layer_range_retry','route':label,'reason':reason,
+                                      'offset':start}),flush=True)
+                    continue
+                with lock:
+                    target.seek(start);target.write(value)
+                    route_bytes[label]=route_bytes.get(label,0)+len(value)
+                return len(value)
+            stop.set()
+            raise RuntimeError('all_bounded_layer_routes_failed')
+        with ThreadPoolExecutor(max_workers=RANGE_WORKERS)as pool:
+            futures=[pool.submit(transfer,start)for start in range(0,size,RANGE_BYTES)]
+            completed=0;last=time.monotonic()
             try:
-                start=time.monotonic();total=0
-                with response(TOOL_URL,proxy,timeout=8)as source,temporary.open('wb')as target:
-                    while True:
-                        chunk=source.read(131072)
-                        if not chunk:break
-                        total+=len(chunk)
-                        if total>32*1024*1024 or time.monotonic()-start>75:raise RuntimeError('binary_download_budget_exhausted')
-                        target.write(chunk)
-                if hashlib.sha256(temporary.read_bytes()).hexdigest()!=TOOL_SHA:raise RuntimeError('crane_checksum_mismatch')
-                os.replace(temporary,archive);archive.chmod(0o600);break
-            except Exception:temporary.unlink(missing_ok=True)
-        else:raise RuntimeError('verified_crane_download_unavailable')
-    packed=archive.read_bytes()
-    if hashlib.sha256(packed).hexdigest()!=TOOL_SHA:raise RuntimeError('crane_checksum_mismatch')
-    with tarfile.open(fileobj=io.BytesIO(packed),mode='r:gz')as bundle:
-        entry=bundle.getmember('crane')
-        if not entry.isfile()or not 0<entry.size<=64*1024*1024:raise RuntimeError('crane_archive_invalid')
-        binary=folder/'crane';binary.write_bytes(bundle.extractfile(entry).read());binary.chmod(0o700)
-    return binary
+                for future in as_completed(futures):
+                    completed+=future.result()
+                    if time.monotonic()-last>=15:
+                        print(json.dumps({'stage':'layer_transfer_progress','bytes':completed,'total':size}),flush=True)
+                        last=time.monotonic()
+            except Exception:
+                stop.set()
+                for future in futures:future.cancel()
+                raise
+        target.flush();target.seek(0);digest=hashlib.sha256()
+        while chunk:=target.read(1048576):digest.update(chunk)
+    if 'sha256:'+digest.hexdigest()!=descriptor['digest']:raise RuntimeError('downloaded_layer_digest_mismatch')
+    return {'route_bytes':route_bytes,'range_retries':len(failures)}
 
-def pull(binary,reference,archive,proxy):
-    with tempfile.TemporaryFile()as log:
-        process=subprocess.Popen([str(binary),'pull',reference,str(archive),'--platform','linux/amd64'],
-            env=route_environment(proxy),stdout=subprocess.DEVNULL,stderr=log)
-        start=time.monotonic();last=start;last_size=0
-        try:
-            while process.poll()is None:
-                time.sleep(2);current=time.monotonic()
-                size=archive.stat().st_size if archive.exists()else 0
-                if current-start>900:raise RuntimeError('image_download_budget_exhausted')
-                if current-last>=45:
-                    if size-last_size<45*131072:raise RuntimeError('image_download_route_too_slow')
-                    last,last_size=current,size
-            if process.returncode:raise RuntimeError('crane_pull_failed')
-        finally:
-            if process.poll()is None:
-                process.terminate()
-                try:process.wait(timeout=5)
-                except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
+
+def download_archive(folder,archive,repository,manifest,config_raw,temporary_tag,routes,headers):
+    """Package downloaded, unchanged blobs for docker load; no image build occurs."""
+    deadline=time.monotonic()+TRANSFER_SECONDS;paths={};route_bytes={};retries=0
+    for descriptor in manifest['layers']:
+        name=descriptor['digest'].split(':')[1]+'.tar.gz'
+        if name in paths:continue
+        path=folder/name
+        proof=download_layer('https://ghcr.io/v2/'+repository+'/blobs/'+descriptor['digest'],
+                             descriptor,path,routes,headers,deadline)
+        paths[name]=path;retries+=proof['range_retries']
+        for route,count in proof['route_bytes'].items():route_bytes[route]=route_bytes.get(route,0)+count
+    config_name=manifest['config']['digest'].split(':')[1]+'.json'
+    record={'Config':config_name,'RepoTags':[temporary_tag],
+            'Layers':[row['digest'].split(':')[1]+'.tar.gz'for row in manifest['layers']]}
+    with tarfile.open(archive,mode='w')as bundle:
+        for name,value in ((config_name,config_raw),('manifest.json',json.dumps([record]).encode())):
+            entry=tarfile.TarInfo(name);entry.size=len(value);bundle.addfile(entry,io.BytesIO(value))
+        for name,path in paths.items():bundle.add(path,arcname=name,recursive=False)
+    return {'route_bytes':route_bytes,'range_retries':retries}
 
 def check_disk_budget(root,compressed,image_size):
     docker_root=Path(command(['docker','info','--format','{{.DockerRootDir}}'],stage='docker_storage_info').decode().strip())
     if not docker_root.is_absolute() or not docker_root.is_dir():raise RuntimeError('docker_storage_location_unavailable')
     if not isinstance(image_size,int) or image_size<=0:raise RuntimeError('image_size_required')
     # The archive stays compressed, while Docker may stage and unpack layers.
-    archive_budget=compressed+64*1024*1024
+    archive_budget=compressed*2+64*1024*1024
     docker_budget=image_size*2+512*1024*1024
     if root.stat().st_dev==docker_root.stat().st_dev:
         sufficient=shutil.disk_usage(root).free>=archive_budget+docker_budget
@@ -354,23 +405,19 @@ def main():
     layers=[row for row in manifest['layers']if row['size']>=1048576]
     if not layers:raise RuntimeError('image_transfer_sample_unavailable')
     layer=max(layers,key=lambda row:row['size'])
-    samples=[sample('https://ghcr.io/v2/'+repository+'/blobs/'+layer['digest'],route,authorization)for route in routes]
+    samples=[sample('https://ghcr.io/v2/'+repository+'/blobs/'+layer['digest'],route,authorization,layer['size'])for route in routes]
+    print(json.dumps({'stage':'image_transfer_samples','route_samples':samples}),flush=True)
     ordered=sorted(zip(routes,samples),key=lambda pair:(pair[1]['complete'],pair[1]['bytes_per_second']),reverse=True)
     if not any(item['complete']for _,item in ordered):
-        print(json.dumps({'stage':'image_transfer_samples','route_samples':samples}),flush=True)
         raise RuntimeError('image_transfer_routes_unavailable')
     compressed=sum(row['size']for row in manifest['layers'])
     check_disk_budget(root,compressed,args.image_size)
     with tempfile.TemporaryDirectory(prefix='verified-pull-',dir=root/'.pull-tools')as temporary:
-        folder=Path(temporary);binary=acquire_tool(folder,[route for route,_ in ordered],root/'.pull-tools/cache')
-        archive=folder/'image.tar';selected=None
-        for route,_ in ordered:
-            try:
-                pull(binary,'ghcr.io/'+repository+'@'+image_digest,archive,route)
-                selected='proxy'if route else'direct';break
-            except Exception:archive.unlink(missing_ok=True)
-        if selected is None:raise RuntimeError('all_bounded_image_transfer_routes_failed')
+        folder=Path(temporary);archive=folder/'image.tar'
         temporary_tag='ghcr.io/'+repository+':i-was-a-digest'
+        transfer_proof=download_archive(folder,archive,repository,manifest,config_raw,temporary_tag,
+                                        [route for route,_ in ordered],authorization)
+        selected=next(iter(transfer_proof['route_bytes']))if len(transfer_proof['route_bytes'])==1 else'mixed'
         try:archive_proof=validate_archive(archive,manifest,config_raw,config,temporary_tag)
         except RuntimeError:raise
         except (OSError,ValueError,TypeError,KeyError,tarfile.TarError):
@@ -391,7 +438,8 @@ def main():
         'loaded_config_digest':config_digest,'loaded_image_id':actual_id,'selected_route':selected,'route_samples':samples,
         'cloud_reported_image_size':args.image_size,'loaded_reported_image_size':info['Size'],
         'store_size_reporting_difference':info['Size']-args.image_size,'archive_proof':archive_proof,
-        'crane_archive_sha256':TOOL_SHA,'docker_daemon_proxy_changed':False,'builds_or_dependency_installs':0}
+        'transfer_method':'verified_registry_ranges','transfer_proof':transfer_proof,
+        'docker_daemon_proxy_changed':False,'builds_or_dependency_installs':0}
     (root/'last-image-pull.safe.json').write_text(json.dumps(receipt,indent=2)+'\n')
     print(json.dumps(receipt))
 

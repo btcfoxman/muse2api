@@ -43,6 +43,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify range transport and Docker archive compatibility
+        run: VERIFY_DOCKER_ARCHIVE=1 python3 tests/test_verified_image_pull.py
       - name: Build candidate on hosted runner
         uses: docker/build-push-action@v6
         with:
