@@ -5,12 +5,14 @@ import json
 import http.client
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,6 +50,69 @@ def regressions() -> None:
                 failures.append(test.name)
     if failures:
         raise RuntimeError('Regression failures: ' + ', '.join(failures))
+
+
+def admin_browser_smoke(origin: str, cookie: str, home: str) -> None:
+    """Execute the authenticated page in Chromium, including its initial script."""
+    sys.path.insert(0, str(ROOT))
+    from engine import MuseEngine
+
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    browser = MuseEngine(SimpleNamespace(
+        chromium='/usr/bin/chromium', cdp_port=port, home_dir=home, extra_path='',
+        profile_dir=home + '/admin-browser/profile', data_dir=home + '/admin-browser',
+        download_dir=home + '/admin-browser/downloads'))
+    try:
+        browser.start()
+        browser.page = browser._open_page()
+        page = browser.page
+        page.send('Page.addScriptToEvaluateOnNewDocument', {'source': '''
+            window.adminStartupErrors = [];
+            addEventListener('error', event => {
+                if (event.message) window.adminStartupErrors.push(event.message);
+            });
+            addEventListener('unhandledrejection', event => {
+                window.adminStartupErrors.push(String(event.reason));
+            });
+        '''})
+        name, value = cookie.split('=', 1)
+        result = page.send('Network.setCookie', {
+            'name': name, 'value': value, 'url': origin, 'httpOnly': True, 'sameSite': 'Strict'})
+        assert result.get('result', {}).get('success') is True, 'Fixture cookie was not installed'
+        previous_navigation = None
+        for visit in range(2):
+            if visit:
+                page.send('Page.reload', {'ignoreCache': True})
+            else:
+                page.send('Page.navigate', {'url': origin + '/admin'})
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                state = page.js('''({
+                    navigation: performance.timeOrigin,
+                    errors: window.adminStartupErrors || [],
+                    ready: document.body?.dataset.adminSessionReady === 'true',
+                    commandReady: document.getElementById('cmdText')?.textContent.includes(
+                        '--key offline-ci-only-key') === true
+                })''', timeout=5)
+                assert not state['errors'], 'Admin startup errors: ' + json.dumps(state['errors'])
+                if state['navigation'] != previous_navigation and state['ready'] and state['commandReady']:
+                    previous_navigation = state['navigation']
+                    break
+                time.sleep(.25)
+            else:
+                raise AssertionError('Admin page did not finish session and command initialization')
+            assert page.js('''(() => {
+                const initialCli = document.querySelector('.subtab[data-copt="cli"]').classList.contains('active');
+                goTab('cookie'); setCookieOpt('manual'); setCookieOpt('cli');
+                toggleKey(); const displayed = $('inKey').value === 'offline-ci-only-key'; toggleKey();
+                return initialCli && displayed && $('cmdText').textContent.includes('--key offline-ci-only-key');
+            })()''', timeout=5) is True, 'Admin CLI tab/key controls failed'
+            assert page.js('window.adminStartupErrors.length', timeout=5) == 0
+        print('PASS: authenticated admin Chromium startup/reload, CLI tabs and key controls; no JavaScript errors', flush=True)
+    finally:
+        browser.stop()
 
 
 def smoke() -> None:
@@ -135,6 +200,7 @@ def smoke() -> None:
                 assert status == 200 and b'data-managed-deployment="true"' in body
                 status, _, body = admin_request('/admin/session', headers={'Cookie': cookie})
                 assert status == 200 and json.loads(body)['authenticated'] is True
+                admin_browser_smoke(origin, cookie, home)
                 status, _, _ = admin_request('/admin/logout', 'POST', {}, {'Cookie': cookie})
                 assert status == 403, 'Cookie mutations require CSRF validation'
                 status, _, _ = admin_request('/admin/logout', 'POST', {}, {

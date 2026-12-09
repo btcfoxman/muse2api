@@ -8,6 +8,7 @@ const login = readFileSync(new URL('../login.html', import.meta.url), 'utf8');
 new vm.Script(admin.match(/<script>([\s\S]*?)<\/script>/)[1]);
 const loginSource = login.match(/<script>([\s\S]*?)<\/script>/)[1];
 new vm.Script(loginSource);
+const coreSource = readFileSync(new URL('../web/js/core.js', import.meta.url), 'utf8');
 function section(start, end) {
   const first = admin.indexOf(start);
   const last = admin.indexOf(end, first);
@@ -32,6 +33,32 @@ function nodes() {
     return map.get(id);
   };
 }
+
+// Execute the complete module in source order, including top-level UI setup.
+// Calling extracted helpers alone cannot detect lexical initialization errors.
+for (const loginRequired of [true, false]) {
+  const $ = nodes();
+  const ctx = vm.createContext({
+    document: {
+      body: {dataset: {adminLoginRequired: String(loginRequired)}},
+      getElementById: $, querySelectorAll: () => [], querySelector: () => null,
+    },
+    window: {addEventListener() {}}, URL, URLSearchParams,
+    location: {href: 'https://console.example/admin', origin: 'https://console.example', search: ''},
+    localStorage: {getItem: () => '', removeItem() {}},
+    fetch: async () => ({status: 200, ok: true, text: async () => JSON.stringify({
+      api_key: 'startup-fixture-key', base_url: 'https://console.example/v1',
+    })}),
+  });
+  assert.doesNotThrow(() => vm.runInContext(coreSource, ctx), 'initial page setup must finish');
+  if (loginRequired) assert.match($('cmdText').textContent, /python get_muse_cookie\.py/);
+  vm.runInContext('adminSessionReady = true; setAuth = () => {};', ctx);
+  await vm.runInContext('loadApikey()', ctx);
+  vm.runInContext("setCookieOpt('manual'); setCookieOpt('cli'); toggleKey();", ctx);
+  assert.equal($('inKey').value, 'startup-fixture-key');
+  assert.match($('cmdText').textContent, /--base https:\/\/console\.example --key startup-fixture-key/);
+}
+
 function adminContext(fetch, extra = {}) {
   const $ = nodes();
   const redirects = [];

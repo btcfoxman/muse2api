@@ -6,6 +6,8 @@ let adminSessionReady = !ADMIN_LOGIN_REQUIRED;
 let adminSessionLoading = false;
 const KEY_STORE = 'muse2api_key';
 let KEY = '';
+let realKey = '';
+let keyShown = false;
 if (ADMIN_LOGIN_REQUIRED) {
   try { localStorage.removeItem(KEY_STORE); } catch(e) {}
   const cleanLocation = new URL(location.href);
@@ -193,9 +195,6 @@ document.querySelectorAll('nav.tabs button').forEach(b => {
 })();
 
 /* ================= 接入信息 / API Key ================= */
-let realKey = '';
-let keyShown = false;
-
 async function loadApikey(){
   try{
     const d = await api('/admin/apikey');
