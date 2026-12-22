@@ -108,6 +108,10 @@ with tempfile.TemporaryDirectory() as home:
     assert "[视频1] 是第 1 个附件（视频）" in image_prompt
     image_tokens = app.build_image_prompt(app.ImageRequest(prompt="[图1] 穿上 [图2] 的衣服", images=["a", "b"]), ["image", "image"])
     assert "附件对照：[图1] 是第 1 个附件（图片），[图2] 是第 2 个附件（图片）" in image_tokens
+    assert "纯净画面" in image_tokens
+    translated = app.build_image_prompt(app.ImageRequest(
+        prompt="[ERP_IMAGE_TRANSLATION_V1] Translate all labels", image="i", size="960x1411"))
+    assert "逐处翻译" in translated and "960x1411" in translated and "纯净画面" not in translated
     legacy = app.build_video_prompt(app.VideoRequest(prompt="x", image="i"))
     assert "第一帧参考图" in legacy
     print("PASS: ordered media fields, count limit and media-aware prompts")
