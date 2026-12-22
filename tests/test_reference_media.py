@@ -112,6 +112,8 @@ with tempfile.TemporaryDirectory() as home:
     translated = app.build_image_prompt(app.ImageRequest(
         prompt="[ERP_IMAGE_TRANSLATION_V1] Translate all labels", image="i", size="960x1411"))
     assert "逐处翻译" in translated and "960x1411" in translated and "纯净画面" not in translated
+    edit = app.build_image_prompt(app.ImageRequest(prompt="[ERP_IMAGE_EDIT_V1] sharpen", image="i"))
+    assert "商品编辑" in edit and "纯净画面" not in edit and "逐处翻译" not in edit
     legacy = app.build_video_prompt(app.VideoRequest(prompt="x", image="i"))
     assert "第一帧参考图" in legacy
     print("PASS: ordered media fields, count limit and media-aware prompts")

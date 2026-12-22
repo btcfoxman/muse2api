@@ -844,6 +844,8 @@ def build_image_prompt(r: ImageRequest, kinds: list[str] | None = None) -> str:
         parts.append("【译图要求】逐处翻译并在原位置排印所有可译文字，禁止擦除、省略文字或生成无字图。保留商品、商标、数值、单位、版式和原始画幅。")
         if re.fullmatch(r"[1-9]\d{0,4}x[1-9]\d{0,4}", sz):
             parts.append(f"严格按原图 {sz} 像素输出，不裁切、不拉伸")
+    elif has_ref and "image" in kinds and r.prompt.lstrip().startswith("[ERP_IMAGE_EDIT_V1]"):
+        parts.append("【商品编辑】仅按指定任务处理，不额外清除或改写文字和包装。生成蒙版时只输出黑白蒙版。")
     elif has_ref and "image" in kinds:
         parts.append("【纯净画面要求】：彻底清除并去除参考图中的所有文字、水印、签名、角标及Logo标记（clean image without any watermark, text, or logo），输出绝对纯净无字画面")
 
