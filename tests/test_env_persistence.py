@@ -18,6 +18,8 @@ class EnvPersistenceTest(unittest.TestCase):
             "MUSE2API_HOME": cls.home.name,
             "MUSE2API_PROFILE_ROOT": cls.home.name,
             "MUSE2API_KEY": "test-only",
+            "MUSE2API_MANAGED_DEPLOYMENT": "1",
+            "MUSE2API_DOCKER": "1",
         })
         cls.env.start()
         root = Path(__file__).resolve().parents[1]

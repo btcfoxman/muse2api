@@ -47,6 +47,7 @@ LABEL org.opencontainers.image.source="https://github.com/btcfoxman/muse2api" \
       org.opencontainers.image.revision="${APP_GIT_SHA}"
 ENV APP_GIT_SHA=${APP_GIT_SHA} MUSE2API_BUILD_SHA=${APP_GIT_SHA}
 
+ENV MUSE2API_DOCKER=1
 VOLUME ["/app/data"]
 
 EXPOSE 18610

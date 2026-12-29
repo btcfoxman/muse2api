@@ -1,8 +1,23 @@
 /* ================= 额度显示 ================= */
+function fmtCooldownLeft(sec){
+  const s = Math.max(0, Number(sec) || 0);
+  if (s < 60) return '<1m';
+  const h = Math.floor(s / 3600);
+  const m = Math.ceil((s % 3600) / 60);
+  return h > 0 ? `${h}h${m}m` : `${m}m`;
+}
+function videoUsageLine(a){
+  if (a.video_24h_count == null) return '';
+  const cnt = Number(a.video_24h_count || 0);
+  const cls = cnt >= 30 ? 'color:var(--bad)' : cnt >= 20 ? 'color:var(--warn)' : 'color:var(--muted)';
+  const nextStr = a.video_next_slot_at ? `\n最早一条将于 ${fmtTime(a.video_next_slot_at)} 滚出24h窗口` : '';
+  return `<div class="mono" style="font-size:11px;margin-top:2px;${cls}" title="近24小时滚动视频完成数${nextStr}">24h视频: ${cnt}条</div>`;
+}
 function quotaBadge(a){
   const q = a.quota;
+  const vline = videoUsageLine(a);
   if (!q || !q.found){
-    return '<span class="badge mute" title="还没查过。点「操作」里的「额度」实时查询">未查</span>';
+    return '<span class="badge mute" title="还没查过。点「操作」里的「额度」实时查询">未查</span>' + vline;
   }
   const pct = (q.weekly_used_pct != null) ? q.weekly_used_pct : null;
   const cls = pct == null ? 'info' : pct < 50 ? 'ok' : pct < 80 ? 'warn' : 'bad';
@@ -16,7 +31,7 @@ function quotaBadge(a){
   const main = pct != null ? `${plan} · 已用 ${pct}%` : plan;
   const age = q.checked_at ? `<div class="mono" style="font-size:10px;color:var(--muted);margin-top:2px">查询 ${ago(q.checked_at)}</div>` : '';
   const sub = (q.extra_left ? `<div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">+${esc(q.extra_left)}</div>` : '') + age;
-  return `<span class="badge ${cls}" title="${esc(title)}">${esc(main)}</span>${sub}`;
+  return `<span class="badge ${cls}" title="${esc(title)}">${esc(main)}</span>${sub}${vline}`;
 }
 
 async function queryQuota(aid, btn){
@@ -40,18 +55,28 @@ async function queryQuota(aid, btn){
 function expiryBadge(a){
   const ts = a && a.expires_at;
   if (!ts) return '<span class="badge mute" title="未记录有效期">未知</span>';
+  const nowSec = Math.floor(Date.now() / 1000);
   const est = a.expires_estimated
     ? '（按 hatch_vml 约 2 天寿命推算，未取到精确 expires）'
-    : '（hatch_vml 实测到期时间）';
-  const left = ts - Math.floor(Date.now() / 1000);
-  if (left <= 0) return `<span class="badge bad" title="已于 ${fmtTime(ts)} 过期${est}">已过期</span>`;
+    : '（VM 租约 / 登录会话实测最早到期时间）';
+  let tip = `当前租约到期：${fmtTime(ts)}${est}`;
+  if (a.sess_expires_at) tip += `\n登录会话 (hatch_sess)：${fmtTime(a.sess_expires_at)}`;
+  if (a.onetap_expires_at) tip += `\n免密续签令牌 (One-Tap)：${fmtTime(a.onetap_expires_at)}`;
+  else if (a.one_tap_ready) tip += `\n免密续签令牌 (One-Tap)：已就绪`;
+  const left = ts - nowSec;
+  if (left <= 0) return `<span class="badge bad" title="${esc(tip)}">已过期</span>`;
   const days = left / 86400;
-  // 保留一位小数，别把「还剩 1.9 天」显示成「剩 1 天」（会让人以为快没了）
   const txt = days >= 1
     ? `剩 ${days >= 10 ? Math.round(days) : days.toFixed(1)} 天`
     : `剩 ${Math.max(1, Math.floor(left / 3600))} 小时`;
-  const cls = days < 1 ? 'bad' : days < 3 ? 'warn' : 'ok';
-  return `<span class="badge ${cls}" title="到期时间：${fmtTime(ts)}${est}">${txt}</span>`;
+  const cls = days < 1 ? 'bad' : (days < 1.5 && !a.one_tap_ready) ? 'warn' : 'ok';
+  let sub = '';
+  if (a.sess_expires_at){
+    const sDays = Math.max(0, Math.round((a.sess_expires_at - nowSec) / 86400));
+    const ot = a.one_tap_ready ? ' · 免密✓' : '';
+    sub = `<div class="mono" style="font-size:10px;color:var(--muted);margin-top:2px">会话 ${sDays}d${ot}</div>`;
+  }
+  return `<span class="badge ${cls}" title="${esc(tip)}">${txt}</span>${sub}`;
 }
 
 /* ================= 账号池 ================= */
@@ -110,17 +135,20 @@ async function loadPool(){
                   : ok === true  ? '<span class="badge ok">● 可用</span>'
                   : ok === false ? '<span class="badge bad">● 异常</span>'
                   : '<span class="badge warn">○ 未检测</span>';
+      const cool = (a.enabled && a.video_cooldown_left > 0)
+                  ? ` <span class="badge warn" title="视频自动冷却至 ${fmtTime(a.video_cooldown_until)}（期间自动跳过该号发视频，图片/对话不受影响）\n原因：${esc(a.video_cooldown_reason || '')}">⏳ 冷却 ${fmtCooldownLeft(a.video_cooldown_left)}</span>`
+                  : '';
       const miss = a.essential_ok ? '' : ' <span class="badge bad" title="缺少核心 cookie，无法生成">缺核心</span>';
       return `<tr>
         <td><b>${esc(a.label)}</b><div class="mono ellip proxy-summary" title="${esc(a.proxy?.server || '默认网络')}">${esc(a.proxy?.server || '默认网络')}</div>${proxyStatus(a)}</td>
         <td class="mono">${esc(a.id)}</td>
-        <td>${badge}${miss}</td>
+        <td>${badge}${cool}${miss}</td>
         <td>${expiryBadge(a)}</td>
         <td>${quotaBadge(a)}</td>
         <td><label class="switch" title="${a.enabled ? '点击禁用' : '点击启用'}"><input type="checkbox" ${a.enabled ? 'checked' : ''} onchange="toggleAcc('${a.id}', this.checked)"><span class="slider"></span></label></td>
         <td class="mono">${a.cookie_count}</td>
         <td class="mono" title="${a.last_used ? fmtTime(a.last_used) : ''}">${ago(a.last_used)}</td>
-        <td class="mono ellip" title="${esc(a.note||'')}">${esc(a.note || '—')}</td>
+        <td class="mono ellip" title="${esc(a.note||'')}"><div class="note-ellip" title="${esc(a.note||'')}">${esc(a.note || '—')}</div></td>
         <td><div class="acts">
           <button class="ghost mini act-btn" onclick="testAcc('${a.id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>测试</span></button>
           <button class="ghost mini act-btn" onclick="keepaliveOne('${a.id}')" title="静默刷新会话令牌与有效期"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>保活</span></button>
@@ -130,7 +158,8 @@ async function loadPool(){
             <div class="more-menu" role="menu">
               <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button>
               <button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}','${esc(a.label)}')">改名</button>
-              <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>
+              <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>${a.video_cooldown_left > 0 ? `
+              <button type="button" role="menuitem" onclick="closeRowMenus();clearCooldown('${a.id}')">解除视频冷却</button>` : ''}
               <div class="menu-sep"></div>
               <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}','${esc(a.label)}')">删除</button>
             </div>
@@ -145,6 +174,15 @@ async function loadPool(){
   }
 }
 
+async function clearCooldown(aid){
+  try{
+    await api(`/admin/accounts/${aid}/clear-cooldown`, {method:'POST'});
+    toast('已解除该账号的视频冷却', 'ok');
+    loadPool();
+  }catch(e){
+    toast('解除冷却失败：' + e.message, 'bad');
+  }
+}
 function closeRowMenus(){
   document.querySelectorAll('.more-menu.open').forEach(m => m.classList.remove('open'));
   document.querySelectorAll('.more-trigger[aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
@@ -185,7 +223,11 @@ async function addAccount(fromManual){
     else toast(`成功导入 ${r.count} 个账号`, 'ok');
     ckEl.value = ''; labelEl.value = '';
     loadPool();
-  }catch(e){ toast('导入失败：' + e.message, 'bad'); }
+  }catch(e){
+    // 请求失败后立即重新读取后端，避免页面继续显示旧的账号数量。
+    await loadPool();
+    toast('导入失败：' + e.message, 'bad');
+  }
 }
 
 async function testAcc(id){

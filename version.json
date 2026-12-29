@@ -1,15 +1,17 @@
 {
-  "version": "1.6.14",
-  "updated_at": "2026-11-24",
+  "version": "1.6.20",
+  "updated_at": "2026-12-23",
   "repo": "https://github.com/czg86389-hub/muse2api",
   "highlights": [
-    "1.6.14：muse.ai 过载时视频更快出结果。muse.ai 过载时，一次失败的视频要等 6~7 分钟才会说“503”，再换号重试又是一轮。现在只要最近 20 分钟内出现过过载回复，新的视频任务会同时在 2 个空闲账号上生成，先出片者为准，另一路立即取消（不记为账号异常、不再重试）。",
-    "muse.ai 正常时行为不变（单账号）；图片任务、指定账号的任务不并行。代价：过载期间每个视频消耗 2 个账号的额度。可用 MUSE2API_VIDEO_HEDGE=0 关闭，MUSE2API_VIDEO_HEDGE_WINDOW 调整时长。服务重启后会从最近的任务记录恢复并行状态。无需升级浏览器插件。",
-    "从旧版升级时，请确认浏览器扩展为 1.0.3；低于此版本需下载并手动重新加载，每个浏览器个人资料分别操作。"
+    "1.6.20：修复多参考图生图/编辑误返参考图或等待超时（#100）+ 单图 [图1]/@Image1 非首帧角色对照与视频/生图强制直出免反问 + 视频轮询选号与周额度真实重置时间冷却（#101/#102）+ 管理台与 Windows 稳定性修复（#103/#104）。",
+    "多参考图查看器隔离与单图标签修复：图片查看器取原图严格限定在弹窗内并排除打开前已挂载的用户气泡参考图，防止 1024x1024 参考图抢占成品或误拉黑真缩略图导致超时（#100）；提示词携带 [图1]/@Image1 时单图也自动生成附件对照而不再强绑第 0 秒首帧，并禁止助手在生成前因台词字速或细节差异停工反问定版。",
+    "视频公平轮转与额度识别（#101/#102）：视频选号改为「最久未用优先（近似轮询），24h 成片数次之」，避免 0 成功异常号粘滞吸单；周额度冷却优先采用账号额度快照的真实 weekly_reset 时间；补齐 video_daily_budget_exhausted 过去 7 天限额报错识别；合入 Windows Git 子进程无黑窗（#103）与导号失败刷新池列表（#104）。",
+    "只需更新服务，浏览器扩展保持 1.0.3、油猴脚本保持 1.1.2 无需升级。 从更早版本升级时请在每个浏览器个人资料中手动更新旧版扩展至 1.0.3。"
   ],
   "highlights_en": [
-    "1.6.14: faster videos while muse.ai is overloaded. A failed video turn takes 6-7 minutes before muse.ai reports the 503, and the retry is another full round. For 20 minutes after any overload reply, new video tasks now run on two idle accounts at once; the first finished video wins and the other attempt is cancelled at once (not booked as an account fault, not retried).",
-    "Nothing changes while muse.ai is healthy (one account); image tasks and tasks pinned to an account never run in parallel. Cost: during an overload each video uses two accounts' allowance. MUSE2API_VIDEO_HEDGE=0 turns it off, MUSE2API_VIDEO_HEDGE_WINDOW sets the duration. After a restart the state is restored from recent task records. No extension upgrade is needed.",
-    "When upgrading from an older release, verify extension 1.0.3 is installed; older extensions require a manual download and reload in every browser profile."
+    "1.6.20: Fixes multi-reference image edit returning reference images or timing out (#100) + single-image [图1]/@Image1 non-first-frame legend & direct-generation rule + fair LRU video rotation & real weekly_reset cooldown (#101/#102) + Windows & admin UI fixes (#103/#104).",
+    "Multi-reference lightbox isolation & single-reference tags: scopes full-size image extraction strictly to newly mounted dialog images (excluding pre-existing user-bubble reference previews so 1024x1024 inputs never hijack results or blacklist the generated card into timeout, #100); honors [图1]/@Image1 legends even for 1-image prompts without forcing frame-0 I2V, and instructs Muse to generate directly without pausing to ask for script/speech-rate confirmation.",
+    "Fair video rotation & quota detection (#101/#102): orders video account selection by least-recently-used first (preventing 0-success accounts from monopolizing jobs), cools weekly-exhausted accounts until their parsed weekly_reset timestamp when available, recognizes video_daily_budget_exhausted 7-day limit codes, hides git console flashes under pythonw.exe on Windows (#103), and refreshes the pool table on import error (#104).",
+    "Update the service only; browser extension 1.0.3 and userscript 1.1.2 are unchanged. For older extensions, manually update to 1.0.3 in every browser profile."
   ]
 }

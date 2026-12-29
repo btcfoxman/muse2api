@@ -1,6 +1,7 @@
 """Storage integration uses temporary originals and fake generation, never an account."""
 import asyncio
 import base64
+import hashlib
 from http.cookies import SimpleCookie
 import importlib.util
 import json
@@ -182,7 +183,14 @@ class StorageIntegrationTest(unittest.TestCase):
             status, _, first = self.request("POST", "/v1/videos", payload, bearer=True, idempotency="fixture-unique-video")
             self.assertEqual(status, 200)
             self.poll("videos", first["id"])
-            status, _, repeated = self.request("POST", "/v1/videos", payload, bearer=True, idempotency="fixture-unique-video")
+            old_request = self.app.VideoRequest(**payload).model_dump(exclude={"seconds", "video_mode"})
+            old_hash = hashlib.sha256(json.dumps({"request": old_request, "references": []},
+                                                  sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            self.assertEqual(self.app.store.get_task(first["id"])["video_request_hash"], old_hash)
+            with patch.object(self.app.store, "earliest_video_cooldown", return_value=int(time.time()) + 3600):
+                status, _, repeated = self.request("POST", "/v1/videos", payload, bearer=True, idempotency="fixture-unique-video")
+                unavailable, _, _ = self.request("POST", "/v1/videos", payload, bearer=True, idempotency="new-video")
+                self.assertEqual(unavailable, 503)
             self.assertEqual((status, repeated["id"]), (200, first["id"]))
             status, _, _ = self.request("POST", "/v1/videos", {**payload, "duration": 30}, bearer=True, idempotency="fixture-unique-video")
             self.assertEqual(status, 409)
@@ -190,7 +198,7 @@ class StorageIntegrationTest(unittest.TestCase):
 
     def test_video_prompt_preserves_requested_ratio_and_resolution(self):
         for quality, short in (("720p", 720), ("1080p", 1080), ("4k", 2160)):
-            for ratio in ("16:9", "9:16", "1:1", "3:4", "4:3"):
+            for ratio in ("16:9", "9:16", "1:1", "3:4", "4:3", "21:9"):
                 with self.subTest(quality=quality, ratio=ratio):
                     rw, rh = map(int, ratio.split(":"))
                     expected = f"{round(short * rw / min(rw, rh))}x{round(short * rh / min(rw, rh))}"
@@ -206,6 +214,8 @@ class StorageIntegrationTest(unittest.TestCase):
             for duration, expected in ((6, 600), (10, 600), (15, 600), (20, 800), (30, 1200), (120, 1800)):
                 req = self.app.VideoRequest(prompt="fixture", duration=duration)
                 self.assertEqual(self.app._video_generation_timeout(req), expected)
+            alias = self.app.VideoRequest(prompt="fixture", seconds=30)
+            self.assertEqual(self.app._video_generation_timeout(alias), 1200)
             explicit = self.app.VideoRequest(prompt="fixture", duration=30, timeout=90)
             self.assertEqual(self.app._video_generation_timeout(explicit), 90)
 

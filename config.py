@@ -8,6 +8,10 @@ from dataclasses import dataclass, field
 _DEFAULT_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+# An explicit deployment key wins; Compose also passes an empty value by default.
+API_KEY_FROM_ENV = bool(os.environ.get("MUSE2API_KEY", "").strip())
+
+
 def _load_dotenv():
     """自动加载项目根目录下的 .env 文件（不覆盖已存在的系统环境变量）。"""
     base = os.environ.get("MUSE2API_HOME") or _DEFAULT_BASE_DIR
@@ -23,7 +27,7 @@ def _load_dotenv():
                 k, v = s.split("=", 1)
                 k = k.strip()
                 v = v.strip().strip("'\"")
-                if k and k not in os.environ:
+                if k and (k not in os.environ or (k == "MUSE2API_KEY" and not API_KEY_FROM_ENV)):
                     os.environ[k] = v
     except OSError:
         pass
@@ -87,7 +91,7 @@ class Config:
                                                   "muse2api-profiles")))
 
     # 鉴权
-    api_key: str = field(default_factory=lambda: _env("MUSE2API_KEY", ""))
+    api_key: str = field(default_factory=lambda: _env("MUSE2API_KEY", "").strip())
 
     # 管理密码独立于业务 API Key；启用且未配置密码时管理端保持关闭。
     admin_password: str = field(default_factory=lambda: _env("MUSE2API_ADMIN_PASSWORD", ""), repr=False)
@@ -157,6 +161,12 @@ class Config:
     # 保持会话活性不失效，但依然不会参与正常业务生图、生视频与对话轮转调度。
     keepalive_disabled_accounts: bool = field(
         default_factory=lambda: _env("MUSE2API_KEEPALIVE_DISABLED_ACCOUNTS", "0").strip() != "0")
+
+    # 存储清理：临时下载目录默认保留 2 小时；历史媒体默认 0（永久保留，可按天数开启自动清理）
+    download_temp_ttl: int = field(
+        default_factory=lambda: max(600, int(_env("MUSE2API_DOWNLOAD_TEMP_TTL", "7200"))))
+    media_retention_days: int = field(
+        default_factory=lambda: max(0, int(_env("MUSE2API_MEDIA_RETENTION_DAYS", "0"))))
 
     @property
     def data_dir(self) -> str:
